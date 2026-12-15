@@ -1,0 +1,20 @@
+{
+  "name": "decision-ledger",
+  "version": "1.0.0",
+  "description": "Codegeist 2026: Decision Ledger — Cross-functional decision memory powered by Confluence, Jira, Teamwork Graph, Rovo Agents/Skills, and Atlassian MCP.",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "lint": "forge lint"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.0",
+    "@forge/bridge": "^7.5.0",
+    "@forge/events": "^3.0.12",
+    "@forge/kvs": "^2.1.4",
+    "@forge/react": "^12.6.1",
+    "@forge/resolver": "^2.0.2",
+    "react": "^18.2.0"
+  }
+}

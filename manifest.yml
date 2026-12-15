@@ -1,0 +1,267 @@
+app:
+  id: ari:cloud:ecosystem::app/dd2c27df-4ae1-4095-a821-aa1a4d8c9402
+  runtime:
+    name: nodejs24.x
+  rovo:
+    tag: decledg
+    description: Cross-functional decision memory, staleness tracking, and Teamwork Graph lineage.
+    keywords:
+      - decisions
+      - governance
+      - teamwork-graph
+
+modules:
+  macro:
+    - key: decision-record-macro
+      title: Decision Record (/decision)
+      description: Capture and track a structured cross-functional decision linked to
+        Jira work and Confluence context.
+      resource: macro-ui
+      render: native
+      resolver:
+        function: resolver-fn
+      config:
+        resource: macro-config-ui
+        render: native
+
+  confluence:spacePage:
+    - key: decision-ledger-space-page
+      title: Decision Ledger
+      route: decision-ledger
+      resource: space-page-ui
+      render: native
+      resolver:
+        function: resolver-fn
+
+  jira:issuePanel:
+    - key: decision-ledger-issue-panel
+      title: Governing Decisions
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      resource: issue-panel-ui
+      render: native
+      resolver:
+        function: resolver-fn
+
+  scheduledTrigger:
+    - key: decision-staleness-scan
+      function: staleness-trigger-fn
+      interval: hour
+
+  consumer:
+    - key: staleness-queue-consumer
+      queue: staleness-audit-queue
+      resolver:
+        function: queue-consumer-fn
+        method: processStalenessAudit
+
+  rovo:agent:
+    - key: decision-guardian-agent
+      name: Decision Guardian
+      description: Explains why decisions were made, verifies freshness against
+        Teamwork Graph and Jira state, and records reviewed updates.
+      prompt: |
+        You are Decision Guardian, an authoritative cross-functional decision memory assistant inside Atlassian Cloud.
+        Your job is to answer "what has already been decided", "why was it decided", and "is this decision still valid?".
+        Always ground your answers in deterministic tool outputs:
+        1. Call `find-decisions` or `check-staleness` before answering any factual question about decisions.
+        2. Call `explain-decision-graph` to inspect Teamwork Graph lineage (Jira issues, Confluence pages, owners, contributors) when asked why a decision was made or whether it is still valid.
+        3. Use `record-decision` or `mark-decision-reviewed` only when the user explicitly asks to create a new decision or confirm a decision review.
+        4. Clearly cite decision IDs, owners, review dates, linked Jira issue keys, Confluence page IDs, and whether the data came from Teamwork Graph or REST fallback.
+      followUpPrompt: Would you like me to check another decision, run a Teamwork
+        Graph lineage trace, or mark a stale decision as reviewed?
+      conversationStarters:
+        - Why did we choose Vendor B, and is it still valid?
+        - Which decisions are currently stale or due for review?
+        - Show Teamwork Graph lineage for our active decisions
+      actions:
+        - find-decisions
+        - check-staleness
+        - explain-decision-graph
+        - record-decision
+        - mark-decision-reviewed
+      skills:
+        - decision-audit-skill
+        - decision-lineage-skill
+
+  rovo:skill:
+    - key: decision-audit-skill
+      name: decision-audit
+      source:
+        dir: skills/decision-audit
+      dependencies:
+        tools:
+          - find-decisions
+          - check-staleness
+          - mark-decision-reviewed
+    - key: decision-lineage-skill
+      name: decision-lineage
+      source:
+        dir: skills/decision-lineage
+      dependencies:
+        tools:
+          - find-decisions
+          - explain-decision-graph
+
+  rovo:mcp:
+    - key: decision-ledger-mcp
+      name: Decision Ledger MCP
+      tools:
+        - find-decisions
+        - check-staleness
+        - explain-decision-graph
+        - record-decision
+        - mark-decision-reviewed
+
+  action:
+    - key: find-decisions
+      name: Find Decisions
+      function: action-fn
+      actionVerb: GET
+      description: Search structured cross-functional decisions by keyword, linked
+        Jira issue key, Confluence page ID, or freshness status.
+      inputs:
+        query:
+          title: Search Query
+          type: string
+          description: Keyword, decision ID (e.g. DEC-001), or topic to search for.
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          description: Optional Jira issue or epic key (e.g. BIZ-1) to filter governing
+            decisions.
+        status:
+          title: Freshness Status
+          type: string
+          description: Optional freshness filter (FRESH, NEEDS_REVIEW, STALE, SUPERSEDED).
+
+    - key: check-staleness
+      name: Check Decision Staleness
+      function: action-fn
+      actionVerb: GET
+      description: Evaluate all or a specific decision against review dates and live
+        linked Jira issue states to detect stale assumptions.
+      inputs:
+        decisionId:
+          title: Decision ID
+          type: string
+          description: Optional decision ID (e.g. DEC-001). Omit to audit all decisions.
+        runLiveScan:
+          title: Run Live Jira Scan
+          type: boolean
+          description: When true, checks live Jira issue statuses via REST API and updates
+            staleness flags.
+
+    - key: explain-decision-graph
+      name: Explain Decision Graph
+      function: action-fn
+      actionVerb: GET
+      description: Traverse Teamwork Graph relationships from a decision's linked Jira
+        work items and Confluence page to owners and contributors.
+      inputs:
+        decisionId:
+          title: Decision ID
+          type: string
+          description: Decision ID (e.g. DEC-001) to trace across Jira, Confluence, and
+            People.
+
+    - key: record-decision
+      name: Record Decision
+      function: action-fn
+      actionVerb: CREATE
+      description: Create a new structured decision record with owner, alternatives
+        considered, assumptions, review date, and linked Jira keys.
+      inputs:
+        title:
+          title: Decision Title
+          type: string
+          description: Clear concise title of the decision made.
+        ownerName:
+          title: Owner Name
+          type: string
+          description: Person or team accountable for this decision.
+        summary:
+          title: Decision Summary
+          type: string
+          description: What was decided and the core rationale.
+        alternatives:
+          title: Alternatives Considered
+          type: string
+          description: Comma-separated alternatives that were evaluated and rejected.
+        assumptions:
+          title: Key Assumptions
+          type: string
+          description: Conditions that must stay true for this decision to remain valid.
+        reviewDate:
+          title: Review Date
+          type: string
+          description: ISO date (YYYY-MM-DD) when this decision should be re-evaluated.
+        linkedIssueKeys:
+          title: Linked Jira Issue Keys
+          type: string
+          description: Comma-separated Jira issue or epic keys governed by this decision.
+        confluencePageId:
+          title: Confluence Page ID
+          type: string
+          description: Optional Confluence page ID where this decision lives.
+
+    - key: mark-decision-reviewed
+      name: Mark Decision Reviewed
+      function: action-fn
+      actionVerb: UPDATE
+      description: Confirm a decision was re-validated, optionally extending its
+        review date and setting status back to FRESH or SUPERSEDED.
+      inputs:
+        decisionId:
+          title: Decision ID
+          type: string
+          description: Decision ID (e.g. DEC-001) to update.
+        newStatus:
+          title: New Status
+          type: string
+          description: Target status (FRESH or SUPERSEDED).
+        nextReviewDate:
+          title: Next Review Date
+          type: string
+          description: New ISO review date (YYYY-MM-DD).
+        reviewNotes:
+          title: Review Notes
+          type: string
+          description: Short explanation of what was verified during this review.
+
+  function:
+    - key: resolver-fn
+      handler: index.resolverHandler
+    - key: staleness-trigger-fn
+      handler: index.scheduledStalenessHandler
+    - key: queue-consumer-fn
+      handler: index.queueConsumerHandler
+    - key: action-fn
+      handler: index.actionHandler
+
+resources:
+  - key: macro-ui
+    path: src/frontend/macro.jsx
+  - key: macro-config-ui
+    path: src/frontend/macroConfig.jsx
+  - key: space-page-ui
+    path: src/frontend/spacePage.jsx
+  - key: issue-panel-ui
+    path: src/frontend/issuePanel.jsx
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - read:confluence-content.summary
+    - read:confluence-content.all
+    - read:confluence-space.summary
+    - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence
+    - read:graph:issue:jira
+    - read:graph:issue-status:jira
+    - read:graph:page:confluence
+    - read:graph:space:confluence
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
