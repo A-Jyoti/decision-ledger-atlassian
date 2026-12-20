@@ -35,6 +35,7 @@ const MacroApp = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [decision, setDecision] = useState(null);
+  const [availableDecisions, setAvailableDecisions] = useState([]);
   const [graphProof, setGraphProof] = useState(null);
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState(null);
@@ -54,6 +55,7 @@ const MacroApp = () => {
     try {
       const res = await invoke('getMacroDecision', {});
       setDecision(res?.decision || null);
+      setAvailableDecisions(res?.availableDecisions || []);
       if (res?.decision) {
         setTitle(res.decision.title || '');
         setOwnerName(res.decision.ownerName || '');
@@ -107,11 +109,29 @@ const MacroApp = () => {
     try {
       const res = await invoke('seedDemoData', {});
       if (res?.decisions?.[0]) {
-        setDecision(res.decisions[0]);
+        const linked = await invoke('linkMacroDecision', { decisionId: res.decisions[0].id });
+        setDecision(linked?.decision || res.decisions[0]);
         setNotice({
           appearance: 'success',
           text: `Seeded ${res.seededCount} demo decisions and attached ${res.decisions[0].id}.`,
         });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLinkExisting = async (decisionId) => {
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await invoke('linkMacroDecision', { decisionId });
+      if (res?.ok) {
+        setDecision(res.decision);
+        setEditing(false);
+        setNotice({ appearance: 'success', text: `Linked ${res.decision.id} to this page.` });
+      } else {
+        setNotice({ appearance: 'error', text: res?.error || 'Failed to link decision.' });
       }
     } finally {
       setSaving(false);
@@ -189,6 +209,24 @@ const MacroApp = () => {
                 </Button>
               )}
             </Inline>
+
+            {!decision && availableDecisions.length > 0 && (
+              <Stack space="space.075">
+                <Text>Quick-link an existing decision:</Text>
+                <Inline space="space.100">
+                  {availableDecisions.slice(0, 4).map((item) => (
+                    <Button
+                      key={item.id}
+                      appearance="default"
+                      isDisabled={saving}
+                      onClick={() => handleLinkExisting(item.id)}
+                    >
+                      Link {item.id} ({item.status})
+                    </Button>
+                  ))}
+                </Inline>
+              </Stack>
+            )}
 
             <Box>
               <Label labelFor="dec-title">Decision Title</Label>

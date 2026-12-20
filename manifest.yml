@@ -20,9 +20,6 @@ modules:
       render: native
       resolver:
         function: resolver-fn
-      config:
-        resource: macro-config-ui
-        render: native
 
   confluence:spacePage:
     - key: decision-ledger-space-page
@@ -50,9 +47,7 @@ modules:
   consumer:
     - key: staleness-queue-consumer
       queue: staleness-audit-queue
-      resolver:
-        function: queue-consumer-fn
-        method: processStalenessAudit
+      function: queue-consumer-fn
 
   rovo:agent:
     - key: decision-guardian-agent
@@ -241,8 +236,6 @@ modules:
 resources:
   - key: macro-ui
     path: src/frontend/macro.jsx
-  - key: macro-config-ui
-    path: src/frontend/macroConfig.jsx
   - key: space-page-ui
     path: src/frontend/spacePage.jsx
   - key: issue-panel-ui

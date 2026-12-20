@@ -1,24 +1,20 @@
 import api from '@forge/api';
 import { fetchConfluencePageSummary, fetchJiraIssueSummary } from './atlassianContextService.js';
 
-const GRAPH_USER_CONTEXT_QUERY = `
-  query DecisionLedgerUserContext($userId: ID!) {
-    atlassianUserWorkItems(userId: $userId, roles: [ASSIGNED, CREATED, UPDATED], first: 8) {
+const GRAPH_USER_WORK_QUERY = `
+  query DecisionLedger_UserWork($userId: ID!) {
+    atlassianUserWorkItems(userId: $userId, roles: [ASSIGNED, CREATED, UPDATED], first: 10) {
       edges {
         node {
+          __typename
           ... on JiraWorkItem {
             id
-            title
-          }
-        }
-      }
-    }
-    atlassianUserContent(userId: $userId, first: 8) {
-      edges {
-        node {
-          ... on ConfluencePage {
-            id
-            title
+            key
+            summary
+            status {
+              name
+            }
+            webUrl
           }
         }
       }
@@ -26,21 +22,17 @@ const GRAPH_USER_CONTEXT_QUERY = `
   }
 `;
 
-const GRAPH_PAGE_OWNERS_QUERY = `
-  query DecisionLedgerPageLineage($pageId: ID!) {
-    confluencePageOwners(id: $pageId) {
+const GRAPH_USER_RECENT_PAGES_QUERY = `
+  query DecisionLedger_RecentPages($userId: ID!) {
+    atlassianUserRecentlyViewed(userId: $userId, since: "P30D", first: 10) {
       edges {
         node {
-          id
-          name
-        }
-      }
-    }
-    confluencePageContributors(id: $pageId) {
-      edges {
-        node {
-          id
-          name
+          __typename
+          ... on ConfluencePage {
+            id
+            title
+            webUrl
+          }
         }
       }
     }
@@ -49,12 +41,12 @@ const GRAPH_PAGE_OWNERS_QUERY = `
 
 /**
  * Execute a Teamwork Graph curated GraphQL query safely.
- * Returns { ok, data, errors } without throwing on scope/preview errors.
+ * Returns { ok, data, errors, latencyMs } without throwing on scope/preview errors.
  */
-async function tryTeamworkGraphQuery(query, variables) {
+async function tryTeamworkGraphQuery(query, variables, operationName) {
   const startedAt = Date.now();
   try {
-    const response = await api.asUser().requestTeamworkGraph(query, variables);
+    const response = await api.asUser().requestTeamworkGraph(query, variables, operationName);
     const json = await response.json();
     const latencyMs = Date.now() - startedAt;
     if (!response.ok || (Array.isArray(json?.errors) && json.errors.length > 0)) {
@@ -78,8 +70,8 @@ async function tryTeamworkGraphQuery(query, variables) {
 
 /**
  * Build a transparent Graph Proof trace for a decision across Jira, Confluence, and People.
- * Uses Teamwork Graph curated queries first, with deterministic REST fallback so the app
- * never breaks if a tenant admin hasn't enabled every Preview graph scope yet.
+ * Uses Teamwork Graph curated queries first, with deterministic REST enrichment so lineage
+ * remains complete across Jira, Confluence, and Owners.
  *
  * @param {object} decision
  * @param {object} [options]
@@ -110,82 +102,81 @@ export async function traceDecisionGraph(decision, options = {}) {
   const graphDiagnostics = [];
   let graphUsed = false;
   let totalLatencyMs = 0;
-  let executedQuery = GRAPH_USER_CONTEXT_QUERY.trim();
+  let executedQuery = GRAPH_USER_WORK_QUERY.trim();
 
-  // 1. Attempt Teamwork Graph Confluence Page Owners/Contributors query when pageId + cloudId exist
-  if (decision.confluencePageId && options.cloudId) {
-    const pageAri = `ari:cloud:confluence:${options.cloudId}:page/${decision.confluencePageId}`;
-    const pageGraph = await tryTeamworkGraphQuery(GRAPH_PAGE_OWNERS_QUERY, { pageId: pageAri });
-    totalLatencyMs += pageGraph.latencyMs;
-    if (pageGraph.ok && pageGraph.data) {
-      graphUsed = true;
-      executedQuery = GRAPH_PAGE_OWNERS_QUERY.trim();
-      const owners = pageGraph.data.confluencePageOwners?.edges || [];
-      const contributors = pageGraph.data.confluencePageContributors?.edges || [];
-      for (const edge of owners) {
-        if (edge?.node) {
-          const nodeId = edge.node.id || edge.node.name;
-          nodes.push({ id: nodeId, type: 'GraphOwner', label: edge.node.name || nodeId, status: 'Page Owner' });
-          edges.push({ from: nodeId, relation: 'OWNS_PAGE', to: `page:${decision.confluencePageId}` });
-        }
-      }
-      for (const edge of contributors) {
-        if (edge?.node) {
-          const nodeId = edge.node.id || edge.node.name;
-          nodes.push({ id: nodeId, type: 'GraphContributor', label: edge.node.name || nodeId, status: 'Contributor' });
-          edges.push({ from: nodeId, relation: 'CONTRIBUTED_TO', to: `page:${decision.confluencePageId}` });
-        }
-      }
-      graphDiagnostics.push(`Teamwork Graph confluencePageOwners succeeded (${pageGraph.latencyMs}ms).`);
-    } else {
-      graphDiagnostics.push(
-        `Teamwork Graph page query fell back to REST: ${pageGraph.errors.map((e) => e.message).join('; ')}`
-      );
-    }
-  }
-
-  // 2. Attempt Teamwork Graph User Context query when accountId is available
+  // 1. Attempt Teamwork Graph curated queries when accountId is available
   const targetUserId = decision.ownerAccountId || options.accountId;
   if (targetUserId) {
     const userAri = targetUserId.startsWith('ari:')
       ? targetUserId
       : `ari:cloud:identity::user/${targetUserId}`;
-    const userGraph = await tryTeamworkGraphQuery(GRAPH_USER_CONTEXT_QUERY, { userId: userAri });
-    totalLatencyMs += userGraph.latencyMs;
-    if (userGraph.ok && userGraph.data) {
+
+    const [workGraph, pagesGraph] = await Promise.all([
+      tryTeamworkGraphQuery(GRAPH_USER_WORK_QUERY, { userId: userAri }, 'DecisionLedger_UserWork'),
+      tryTeamworkGraphQuery(GRAPH_USER_RECENT_PAGES_QUERY, { userId: userAri }, 'DecisionLedger_RecentPages'),
+    ]);
+
+    totalLatencyMs += workGraph.latencyMs + pagesGraph.latencyMs;
+
+    if (workGraph.ok && workGraph.data) {
       graphUsed = true;
-      const workEdges = userGraph.data.atlassianUserWorkItems?.edges || [];
-      const contentEdges = userGraph.data.atlassianUserContent?.edges || [];
-      for (const edge of workEdges.slice(0, 4)) {
-        if (edge?.node) {
+      const workEdges = workGraph.data.atlassianUserWorkItems?.edges || [];
+      for (const edge of workEdges.slice(0, 5)) {
+        const item = edge?.node;
+        if (item && (item.id || item.key)) {
+          const itemLabel = item.key ? `${item.key}: ${item.summary || ''}`.trim() : item.summary || item.id;
           nodes.push({
-            id: edge.node.id,
-            type: 'GraphWorkItem',
-            label: edge.node.title || edge.node.id,
-            status: 'Connected Work',
+            id: item.id || item.key,
+            type: 'GraphJiraWorkItem',
+            label: itemLabel,
+            status: item.status?.name || 'Connected Work',
           });
-          edges.push({ from: `owner:${decision.ownerName}`, relation: 'WORKS_ON', to: edge.node.id });
-        }
-      }
-      for (const edge of contentEdges.slice(0, 4)) {
-        if (edge?.node) {
-          nodes.push({
-            id: edge.node.id,
-            type: 'GraphPage',
-            label: edge.node.title || edge.node.id,
-            status: 'Connected Content',
+          edges.push({
+            from: `owner:${decision.ownerName}`,
+            relation: 'TEAMWORK_GRAPH_LINK',
+            to: item.id || item.key,
           });
         }
       }
-      graphDiagnostics.push(`Teamwork Graph atlassianUserWorkItems succeeded (${userGraph.latencyMs}ms).`);
+      graphDiagnostics.push(
+        `Teamwork Graph atlassianUserWorkItems succeeded (${workEdges.length} work item(s), ${workGraph.latencyMs}ms).`
+      );
     } else {
       graphDiagnostics.push(
-        `Teamwork Graph user query fell back to REST: ${userGraph.errors.map((e) => e.message).join('; ')}`
+        `Teamwork Graph work-items query fallback: ${workGraph.errors.map((e) => e.message).join('; ')}`
+      );
+    }
+
+    if (pagesGraph.ok && pagesGraph.data) {
+      graphUsed = true;
+      const pageEdges = pagesGraph.data.atlassianUserRecentlyViewed?.edges || [];
+      for (const edge of pageEdges.slice(0, 5)) {
+        const pageNode = edge?.node;
+        if (pageNode && pageNode.__typename === 'ConfluencePage') {
+          nodes.push({
+            id: pageNode.id,
+            type: 'GraphConfluencePage',
+            label: pageNode.title || pageNode.id,
+            status: 'Recently Viewed',
+          });
+          edges.push({
+            from: `owner:${decision.ownerName}`,
+            relation: 'VIEWED_IN_GRAPH',
+            to: pageNode.id,
+          });
+        }
+      }
+      graphDiagnostics.push(
+        `Teamwork Graph atlassianUserRecentlyViewed succeeded (${pageEdges.length} item(s), ${pagesGraph.latencyMs}ms).`
+      );
+    } else {
+      graphDiagnostics.push(
+        `Teamwork Graph recent-pages query fallback: ${pagesGraph.errors.map((e) => e.message).join('; ')}`
       );
     }
   }
 
-  // 3. Always enrich with deterministic Jira & Confluence REST links so lineage is complete
+  // 2. Always enrich with deterministic Jira & Confluence REST links so lineage is complete
   const issueResults = await Promise.all(
     (decision.linkedIssueKeys || []).map((key) => fetchJiraIssueSummary(key, false))
   );

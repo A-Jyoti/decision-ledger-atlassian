@@ -111,11 +111,24 @@ const SpacePageApp = () => {
 
   const handleQueueScan = async () => {
     setBusy(true);
+    setNotice(null);
     try {
       const res = await invoke('enqueueBackgroundScan', {});
+      if (res?.queued) {
+        setNotice({
+          appearance: 'success',
+          text: `Queued async Forge Queue audit job (${res?.jobId}).`,
+        });
+      } else {
+        setNotice({
+          appearance: 'error',
+          text: `Queue error: ${res?.error || 'Unable to enqueue background audit.'}`,
+        });
+      }
+    } catch (err) {
       setNotice({
-        appearance: 'success',
-        text: `Queued async Forge Queue audit job (${res?.jobId}).`,
+        appearance: 'error',
+        text: err?.message || 'Unable to enqueue background audit.',
       });
     } finally {
       setBusy(false);

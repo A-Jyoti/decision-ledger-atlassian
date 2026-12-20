@@ -1,7 +1,6 @@
-import Resolver from '@forge/resolver';
 import { resolverDefinitions } from './resolvers/uiResolvers.js';
 import { dispatchRovoAction } from './rovo/actions.js';
-import { auditDecisionsStaleness, enqueueStalenessScan } from './services/stalenessService.js';
+import { auditDecisionsStaleness } from './services/stalenessService.js';
 
 export const resolverHandler = resolverDefinitions;
 
@@ -13,21 +12,22 @@ export async function actionHandler(payload, context) {
 }
 
 /**
- * Hourly scheduledTrigger handler: enqueues background audit via Forge Queue.
+ * Hourly scheduledTrigger handler: runs staleness audit directly (up to 900s trigger budget).
  */
 export async function scheduledStalenessHandler() {
-  const queued = await enqueueStalenessScan({
+  const result = await auditDecisionsStaleness({
     runLiveScan: true,
+    useAppAuth: true,
     actor: 'scheduled-trigger',
   });
-  return { ok: true, ...queued };
+  return { ok: true, scanned: result.scanned, updated: result.updated };
 }
 
 /**
- * Forge Queue consumer handler: runs async staleness audit (up to 900s timeout).
+ * Forge Queue consumer handler (@forge/events v2/v3 function signature).
  */
-const queueResolver = new Resolver();
-queueResolver.define('processStalenessAudit', async ({ payload }) => {
+export async function queueConsumerHandler(event) {
+  const payload = event?.body || {};
   const result = await auditDecisionsStaleness({
     decisionId: payload?.decisionId || null,
     runLiveScan: payload?.runLiveScan !== false,
@@ -35,6 +35,4 @@ queueResolver.define('processStalenessAudit', async ({ payload }) => {
     actor: payload?.actor || 'queue-consumer',
   });
   return { ok: true, scanned: result.scanned, updated: result.updated };
-});
-
-export const queueConsumerHandler = queueResolver.getDefinitions();
+}

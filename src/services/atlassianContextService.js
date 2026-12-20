@@ -112,8 +112,19 @@ export async function discoverWorkspaceSeedContext() {
 
   try {
     const jiraRes = await api.asUser().requestJira(
-      route`/rest/api/3/search/jql?jql=ORDER BY updated DESC&maxResults=2&fields=summary,status`,
-      { headers: { Accept: 'application/json' } }
+      route`/rest/api/3/search/jql`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          jql: 'updated >= -365d ORDER BY updated DESC',
+          maxResults: 2,
+          fields: ['summary', 'status'],
+        }),
+      }
     );
     if (jiraRes.ok) {
       const jiraData = await jiraRes.json();

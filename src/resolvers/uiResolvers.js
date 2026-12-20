@@ -20,7 +20,8 @@ import {
 } from '../services/storageService.js';
 import { traceDecisionGraph } from '../services/teamworkGraphService.js';
 
-const resolver = new Resolver();
+const ResolverClass = Resolver?.default || Resolver;
+const resolver = new ResolverClass();
 
 resolver.define('getSpaceLedger', async ({ payload, context }) => {
   const all = await listAllDecisions();
@@ -68,6 +69,7 @@ resolver.define('getMacroDecision', async ({ payload, context }) => {
   const contentId = context?.extension?.content?.id || null;
   const spaceKey = context?.extension?.space?.key || null;
 
+  const all = await listAllDecisions();
   let decision = null;
   if (configDecisionId) {
     decision = await getDecisionById(configDecisionId);
@@ -76,16 +78,30 @@ resolver.define('getMacroDecision', async ({ payload, context }) => {
     decision = await getDecisionByMacroId(macroId);
   }
   if (!decision && contentId) {
-    const all = await listAllDecisions();
     decision = all.find((d) => String(d.confluencePageId) === String(contentId)) || null;
   }
 
   return {
     decision,
+    availableDecisions: all.slice(0, 12).map((d) => ({ id: d.id, title: d.title, status: d.status })),
     macroId,
     contentId,
     spaceKey,
   };
+});
+
+resolver.define('linkMacroDecision', async ({ payload, context }) => {
+  const existing = await getDecisionById(payload?.decisionId);
+  if (!existing) {
+    return { ok: false, error: `Decision "${payload?.decisionId}" not found.` };
+  }
+  const updated = await upsertDecision({
+    ...existing,
+    macroId: payload?.macroId || context?.extension?.macro?.id || existing.macroId,
+    confluencePageId: context?.extension?.content?.id || existing.confluencePageId,
+    spaceKey: context?.extension?.space?.key || existing.spaceKey,
+  });
+  return { ok: true, decision: updated };
 });
 
 resolver.define('saveDecision', async ({ payload, context }) => {
@@ -127,10 +143,17 @@ resolver.define('runStalenessScan', async ({ payload, context }) => {
 });
 
 resolver.define('enqueueBackgroundScan', async ({ context }) => {
-  return enqueueStalenessScan({
-    runLiveScan: true,
-    actor: context?.accountId ? `queue:${context.accountId}` : 'queue-scan',
-  });
+  try {
+    return await enqueueStalenessScan({
+      runLiveScan: true,
+      actor: context?.accountId ? `queue:${context.accountId}` : 'queue-scan',
+    });
+  } catch (err) {
+    return {
+      queued: false,
+      error: err?.message || 'Queue push failed',
+    };
+  }
 });
 
 resolver.define('markReviewed', async ({ payload, context }) => {
